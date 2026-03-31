@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Calculadora Go + WebAssembly</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: system-ui, sans-serif;
+            background: #2c2c2c;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+        }
+
+        .calculator {
+            background: #1c1c1c;
+            border-radius: 28px;
+            padding: 24px;
+            width: 340px;
+            box-shadow:
+                0 20px 60px rgba(0,0,0,0.6),
+                0 0 0 1px rgba(255,255,255,0.05),
+                inset 0 1px 0 rgba(255,255,255,0.08);
+        }
+
+        .brand {
+            text-align: right;
+            font-size: 0.7rem;
+            color: #666;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+            margin-bottom: 12px;
+            padding-right: 4px;
+        }
+
+        .display-container {
+            background: #303030;
+            border-radius: 12px;
+            padding: 16px 20px;
+            margin-bottom: 20px;
+            box-shadow: inset 0 2px 8px rgba(0,0,0,0.5);
+        }
+        .expression {
+            color: #888;
+            font-size: 0.9rem;
+            text-align: right;
+            min-height: 1.2em;
+            font-family: 'SF Mono', 'Fira Code', monospace;
+        }
+        .display {
+            color: #fff;
+            font-size: 2.6rem;
+            text-align: right;
+            font-family: 'SF Mono', 'Fira Code', monospace;
+            font-weight: 300;
+            line-height: 1.2;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .btn-grid {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 10px;
+        }
+
+        .btn {
+            aspect-ratio: 1;
+            border: none;
+            border-radius: 50%;
+            font-size: 1.4rem;
+            font-weight: 400;
+            cursor: pointer;
+            transition: filter 0.15s, transform 0.1s;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        .btn:active { transform: scale(0.92); }
+
+        .btn-number {
+            background: #505050;
+            color: #fff;
+        }
+        .btn-number:hover { filter: brightness(1.3); }
+
+        .btn-op {
+            background: #ff9500;
+            color: #fff;
+            font-size: 1.6rem;
+        }
+        .btn-op:hover { filter: brightness(1.2); }
+        .btn-op.active {
+            background: #fff;
+            color: #ff9500;
+        }
+
+        .btn-fn {
+            background: #333;
+            color: #fff;
+            font-size: 1.1rem;
+        }
+        .btn-fn:hover { filter: brightness(1.4); }
+
+        .btn-zero {
+            border-radius: 40px;
+            aspect-ratio: auto;
+            grid-column: span 2;
+            justify-content: flex-start;
+            padding-left: 28px;
+        }
+
+        .btn-equals {
+            background: #ff9500;
+            color: #fff;
+            font-size: 1.6rem;
+        }
+        .btn-equals:hover { filter: brightness(1.2); }
+
+        #status {
+            text-align: center;
+            margin-top: 14px;
+            font-size: 0.65rem;
+            color: #555;
+            letter-spacing: 0.5px;
+        }
+    </style>
+</head>
+<body>
+    <div class="calculator">
+        <div class="brand">Go WebAssembly</div>
+        <div class="display-container">
+            <div class="expression" id="expression"></div>
+            <div class="display" id="display">0</div>
+        </div>
+        <div class="btn-grid">
+            <button class="btn btn-fn" onclick="pressFn('clear')">AC</button>
+            <button class="btn btn-fn" onclick="pressFn('negate')">+/&minus;</button>
+            <button class="btn btn-fn" onclick="pressFn('sqrt')">&radic;</button>
+            <button class="btn btn-op" data-op="divide" onclick="pressOp('divide')">&divide;</button>
+
+            <button class="btn btn-number" onclick="pressNum('7')">7</button>
+            <button class="btn btn-number" onclick="pressNum('8')">8</button>
+            <button class="btn btn-number" onclick="pressNum('9')">9</button>
+            <button class="btn btn-op" data-op="multiply" onclick="pressOp('multiply')">&times;</button>
+
+            <button class="btn btn-number" onclick="pressNum('4')">4</button>
+            <button class="btn btn-number" onclick="pressNum('5')">5</button>
+            <button class="btn btn-number" onclick="pressNum('6')">6</button>
+            <button class="btn btn-op" data-op="subtract" onclick="pressOp('subtract')">&minus;</button>
+
+            <button class="btn btn-number" onclick="pressNum('1')">1</button>
+            <button class="btn btn-number" onclick="pressNum('2')">2</button>
+            <button class="btn btn-number" onclick="pressNum('3')">3</button>
+            <button class="btn btn-op" data-op="add" onclick="pressOp('add')">+</button>
+
+            <button class="btn btn-number btn-zero" onclick="pressNum('0')">0</button>
+            <button class="btn btn-number" onclick="pressDot()">.</button>
+            <button class="btn btn-equals" onclick="pressEquals()">=</button>
+
+            <button class="btn btn-fn" onclick="pressFn('power')" style="grid-column: 1; font-size:1rem;">x<sup>y</sup></button>
+            <button class="btn btn-fn" onclick="pressFn('backspace')" style="grid-column: 2 / span 3; border-radius: 40px; aspect-ratio: auto;">&larr; Borrar</button>
+        </div>
+        <div id="status">Cargando...</div>
+    </div>
+
+    <script>
+        let wasm;
+
+        const wasiShim = {
+            "wasi_snapshot_preview1": {
+                fd_write(fd, iovs_ptr, iovs_len, nwritten_ptr) {
+                    const mem = new DataView(wasm.instance.exports.memory.buffer);
+                    let written = 0;
+                    for (let i = 0; i < iovs_len; i++) {
+                        const ptr = mem.getUint32(iovs_ptr + i * 8, true);
+                        const len = mem.getUint32(iovs_ptr + i * 8 + 4, true);
+                        const bytes = new Uint8Array(wasm.instance.exports.memory.buffer, ptr, len);
+                        const text = new TextDecoder().decode(bytes);
+                        if (fd === 1) console.log(text);
+                        else if (fd === 2) console.error(text);
+                        written += len;
+                    }
+                    mem.setUint32(nwritten_ptr, written, true);
+                    return 0;
+                },
+                fd_close()            { return 0; },
+                fd_fdstat_get()       { return 0; },
+                fd_seek()             { return 0; },
+                fd_read()             { return 0; },
+                fd_prestat_get()      { return 8; },
+                fd_prestat_dir_name() { return 8; },
+                path_open()           { return 0; },
+                proc_exit(code)       { if (code !== 0) console.error("exit:", code); },
+                clock_time_get(id, precision, out_ptr) {
+                    const mem = new DataView(wasm.instance.exports.memory.buffer);
+                    mem.setBigUint64(out_ptr, BigInt(Date.now()) * 1_000_000n, true);
+                    return 0;
+                },
+                args_sizes_get(argc_ptr, buf_ptr) {
+                    const mem = new DataView(wasm.instance.exports.memory.buffer);
+                    mem.setUint32(argc_ptr, 0, true);
+                    mem.setUint32(buf_ptr, 0, true);
+                    return 0;
+                },
+                args_get()            { return 0; },
+                environ_sizes_get(c, s) {
+                    const mem = new DataView(wasm.instance.exports.memory.buffer);
+                    mem.setUint32(c, 0, true);
+                    mem.setUint32(s, 0, true);
+                    return 0;
+                },
+                environ_get()         { return 0; },
+                random_get(buf, len)  {
+                    crypto.getRandomValues(new Uint8Array(wasm.instance.exports.memory.buffer, buf, len));
+                    return 0;
+                },
+                sched_yield()         { return 0; },
+                poll_oneoff()         { return 0; },
+            }
+        };
+
+        async function init() {
+            try {
+                wasm = await WebAssembly.instantiateStreaming(fetch("calculator.wasm"), wasiShim);
+                wasm.instance.exports._initialize();
+                document.getElementById("status").textContent = "Go WASM";
+            } catch (err) {
+                document.getElementById("status").textContent = "Error: " + err.message;
+                console.error(err);
+            }
+        }
+
+        // Estado de la calculadora
+        let currentInput = "0";
+        let previousValue = null;
+        let pendingOp = null;
+        let freshResult = false;
+        let waitingForSecondOperand = false;
+
+        const displayEl = document.getElementById("display");
+        const exprEl = document.getElementById("expression");
+        const opSymbols = { add: "+", subtract: "\u2212", multiply: "\u00d7", divide: "\u00f7" };
+
+        function updateDisplay() {
+            displayEl.textContent = currentInput;
+            // Ajustar tamaño si el número es largo
+            const len = currentInput.length;
+            displayEl.style.fontSize = len > 12 ? "1.6rem" : len > 9 ? "2rem" : "2.6rem";
+        }
+
+        function clearActiveOp() {
+            document.querySelectorAll(".btn-op").forEach(b => b.classList.remove("active"));
+        }
+
+        function highlightOp(op) {
+            clearActiveOp();
+            const btn = document.querySelector(`.btn-op[data-op="${op}"]`);
+            if (btn) btn.classList.add("active");
+        }
+
+        function pressNum(n) {
+            if (freshResult || waitingForSecondOperand) {
+                currentInput = n;
+                freshResult = false;
+                waitingForSecondOperand = false;
+            } else {
+                currentInput = currentInput === "0" ? n : currentInput + n;
+            }
+            clearActiveOp();
+            if (pendingOp) highlightOp(pendingOp);
+            updateDisplay();
+        }
+
+        function pressDot() {
+            if (freshResult || waitingForSecondOperand) {
+                currentInput = "0.";
+                freshResult = false;
+                waitingForSecondOperand = false;
+            } else if (!currentInput.includes(".")) {
+                currentInput += ".";
+            }
+            updateDisplay();
+        }
+
+        function pressOp(op) {
+            const val = parseFloat(currentInput);
+
+            if (pendingOp && !waitingForSecondOperand) {
+                const result = evaluate(previousValue, val, pendingOp);
+                currentInput = formatResult(result);
+                exprEl.textContent = currentInput + " " + opSymbols[op];
+                previousValue = result;
+            } else {
+                previousValue = val;
+                exprEl.textContent = currentInput + " " + opSymbols[op];
+            }
+
+            pendingOp = op;
+            waitingForSecondOperand = true;
+            freshResult = false;
+            highlightOp(op);
+            updateDisplay();
+        }
+
+        function pressEquals() {
+            if (pendingOp === null) return;
+            const val = parseFloat(currentInput);
+            const result = evaluate(previousValue, val, pendingOp);
+
+            exprEl.textContent = formatResult(previousValue) + " " + opSymbols[pendingOp] + " " + formatResult(val) + " =";
+            currentInput = formatResult(result);
+            previousValue = null;
+            pendingOp = null;
+            freshResult = true;
+            waitingForSecondOperand = false;
+            clearActiveOp();
+            updateDisplay();
+        }
+
+        function pressFn(fn) {
+            const val = parseFloat(currentInput);
+            const exports = wasm.instance.exports;
+
+            switch (fn) {
+                case "clear":
+                    currentInput = "0";
+                    previousValue = null;
+                    pendingOp = null;
+                    freshResult = false;
+                    waitingForSecondOperand = false;
+                    exprEl.textContent = "";
+                    clearActiveOp();
+                    break;
+                case "negate":
+                    if (currentInput !== "0") {
+                        currentInput = currentInput.startsWith("-")
+                            ? currentInput.slice(1)
+                            : "-" + currentInput;
+                    }
+                    break;
+                case "sqrt":
+                    const sqrtRes = exports.sqrt(val);
+                    exprEl.textContent = "\u221a(" + formatResult(val) + ")";
+                    currentInput = isNaN(sqrtRes) ? "Error" : formatResult(sqrtRes);
+                    freshResult = true;
+                    break;
+                case "power":
+                    pressOp("power");
+                    exprEl.textContent = formatResult(val) + " ^";
+                    return;
+                case "backspace":
+                    if (!freshResult && !waitingForSecondOperand) {
+                        currentInput = currentInput.length > 1 ? currentInput.slice(0, -1) : "0";
+                    }
+                    break;
+            }
+            updateDisplay();
+        }
+
+        function evaluate(a, b, op) {
+            const exports = wasm.instance.exports;
+            switch (op) {
+                case "add":      return exports.add(a, b);
+                case "subtract": return exports.subtract(a, b);
+                case "multiply": return exports.multiply(a, b);
+                case "divide":   return exports.divide(a, b);
+                case "power":    return exports.power(a, b);
+                default:         return b;
+            }
+        }
+
+        function formatResult(n) {
+            if (isNaN(n)) return "Error";
+            if (!isFinite(n)) return "Error";
+            const str = parseFloat(n.toPrecision(12)).toString();
+            return str;
+        }
+
+        // Soporte de teclado
+        document.addEventListener("keydown", (e) => {
+            if (e.key >= "0" && e.key <= "9") pressNum(e.key);
+            else if (e.key === ".") pressDot();
+            else if (e.key === "+") pressOp("add");
+            else if (e.key === "-") pressOp("subtract");
+            else if (e.key === "*") pressOp("multiply");
+            else if (e.key === "/") { e.preventDefault(); pressOp("divide"); }
+            else if (e.key === "Enter" || e.key === "=") pressEquals();
+            else if (e.key === "Escape") pressFn("clear");
+            else if (e.key === "Backspace") pressFn("backspace");
+        });
+
+        init();
+    </script>
+</body>
+</html>
